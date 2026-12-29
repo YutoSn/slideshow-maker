@@ -16,6 +16,7 @@ import {
   loadProject,
   newProjectId,
   saveProject,
+  saveProxy,
   setLastOpenedId,
   type ProjectSummary,
   type StoredProject,
@@ -34,7 +35,8 @@ import {
   type QualityPreset,
 } from './engine/exporter';
 import { coverSlack, renderFrame, segmentAt, type PhotoFocus } from './engine/renderer';
-import { isMediaFile, loadMedia, mediaIdFor } from './engine/loadMedia';
+import { isMediaFile, loadMedia, mediaIdFor, restoreVideo, videoMeta } from './engine/loadMedia';
+import { forgetProxiesExcept, holdProxies, planProxies, proxyBlob, setProxy } from './engine/proxies';
 import { emitPlayhead, onPlayhead } from './engine/playhead';
 import { pauseAllVideos, segmentsOnScreen, syncVideos } from './engine/videoSync';
 import { applyOverrides, buildSegments, sortByTaken } from './engine/segments';
@@ -520,7 +522,14 @@ export default function App() {
 
   const applyProject = useCallback(
     async (project: StoredProject) => {
-      const items = await Promise.all(project.photos.map((entry) => loadMedia(entry.file)));
+      const items = await Promise.all(
+        project.photos.map(({ file, meta }) =>
+          // 動画の情報が保存してあれば、動画を開かずに済ませる
+          meta ? restoreVideo(file, meta) : loadMedia(file),
+        ),
+      );
+      forgetProxiesExcept(new Set(project.photos.map((entry) => entry.id)));
+      for (const { id, proxy } of project.photos) if (proxy) setProxy(id, proxy);
       const loaded: MediaItem[] = [];
       const missing: UnreadableMedia[] = [];
       items.forEach((item, index) => {
@@ -579,7 +588,13 @@ export default function App() {
         name: projectName.trim() || '無題のプロジェクト',
         updatedAt: Date.now(),
         photos: withUnreadable(
-          photos.map((p) => ({ id: p.id, name: p.name, file: photoFiles.current.get(p.id)! })),
+          photos.map((p) => ({
+            id: p.id,
+            name: p.name,
+            file: photoFiles.current.get(p.id)!,
+            meta: videoMeta(p),
+            proxy: proxyBlob(p.id),
+          })),
           unreadable,
         ),
         audio: audioFile,
@@ -641,6 +656,31 @@ export default function App() {
     );
   }, [projectId, hasContent]);
 
+  // 動画の軽い版を裏で作る。先に映るカットの動画から順に作り、
+  // できたものからプレビューが切り替わる
+  useEffect(() => {
+    const firstUse = new Map<string, number>();
+    segments.forEach((segment, index) => {
+      if (!firstUse.has(segment.mediaId)) firstUse.set(segment.mediaId, index);
+    });
+    const order = (id: string) => firstUse.get(id) ?? segments.length;
+    const jobs = photos
+      .filter(isVideo)
+      .sort((a, b) => order(a.id) - order(b.id))
+      .flatMap(({ id }) => {
+        const file = photoFiles.current.get(id);
+        return file ? [{ id, file }] : [];
+      });
+    planProxies(jobs, (id, blob) => {
+      // 保存できなくても、作り直せるので編集は続けられる
+      if (projectId) void saveProxy(projectId, id, blob).catch(() => undefined);
+    });
+  }, [photos, segments, projectId]);
+
+  // 再生と書き出しを優先し、そのあいだは軽い版を作るのを休む
+  const busy = playing || exportProgress !== null;
+  useEffect(() => holdProxies(busy), [busy]);
+
   // 編集内容が変わったら、少し待ってから自動保存する
   useEffect(() => {
     if (!projectId) return;
@@ -656,6 +696,7 @@ export default function App() {
     resetHistory({ photos: noPhotos, analysis: null, overrides: noOverrides, focus: noFocus });
     setPhotos(noPhotos);
     setUnreadable([]);
+    forgetProxiesExcept(new Set());
     setAudioFile(null);
     setAnalysis(null);
     setOverrides(noOverrides);

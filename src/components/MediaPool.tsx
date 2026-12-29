@@ -1,5 +1,6 @@
 import { useRef, useState, useSyncExternalStore } from 'react';
 import type { MediaItem } from '../engine/types';
+import { onProxyProgress, proxyProgress } from '../engine/proxies';
 import { isMediaFile, loadProgress, onLoadProgress } from '../engine/loadMedia';
 
 interface Props {
@@ -39,6 +40,17 @@ function LoadStatus() {
   return (
     <p className="status" role="status">
       素材を読み込んでいます… {done} / {total}
+    </p>
+  );
+}
+
+/** 軽い版（プロキシ）を裏で作っているあいだの知らせ */
+function ProxyStatus() {
+  const { remaining, percent } = useSyncExternalStore(onProxyProgress, proxyProgress);
+  if (remaining === 0) return null;
+  return (
+    <p className="status" role="status">
+      動画を軽くしています… 残り {remaining} 本（{percent}%）。編集はこのまま続けられます。
     </p>
   );
 }
@@ -136,6 +148,7 @@ export default function MediaPool({
       </p>
 
       <LoadStatus />
+      <ProxyStatus />
 
       {photos.length > 0 && (
         <>

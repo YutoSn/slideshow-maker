@@ -18,6 +18,8 @@ export interface RenderContext {
    * 省略すると素材そのもの（書き出しでは書き出し用に縮めた画像）を描く。
    */
   imageFor?: (item: MediaItem) => CanvasImageSource;
+  /** 動画を、編集用の軽い版ではなく元のもので描く（書き出し用） */
+  original?: boolean;
 }
 
 export interface PhotoFocus {

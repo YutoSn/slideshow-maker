@@ -62,18 +62,22 @@ export function syncVideos(
   const active = new Set<HTMLVideoElement>();
 
   const involved = segmentsOnScreen(segments, time, transitionSeconds);
+  const onScreen = involved.length;
   // 少し先のカットは、頭出しだけ済ませておく
   for (const next of segments.slice(index + 1, index + 1 + PRELOAD_CUTS)) {
     if (next.start - time < PRELOAD_AHEAD) involved.push(next);
   }
 
-  for (const segment of involved) {
+  for (const [order, segment] of involved.entries()) {
     const item = media.get(segment.mediaId);
     if (!item || !isVideo(item)) continue;
     // 同じ動画を続けて使うときは、先に来るもの（いま映っているカット）に合わせる
     if (active.has(item.element)) continue;
 
-    const video = attachVideo(item);
+    const video = attachVideo(item, {
+      original: render.original,
+      keepCurrent: playing && order < onScreen && !render.original,
+    });
     active.add(video);
     const wanted = clipTimeFor(segment, item, Math.max(time, segment.start));
     const isCurrent = segment === segments[index];

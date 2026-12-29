@@ -29,6 +29,8 @@ export interface MediaItem {
    * 動画では、コマがまだ出ていないときの代役に使う
    */
   lowres?: ImageBitmap | HTMLCanvasElement;
+  /** 動画の lowres を JPEG にしたもの。保存しておき、開き直したときに読み込みを省く */
+  lowresBlob?: Blob;
 }
 
 export const MIN_VIDEO_RATE = 0.25;

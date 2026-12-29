@@ -105,6 +105,26 @@ await page.waitForTimeout(1800);
 const first = await waitForSave(0);
 expect('すべて保存される', first.files === COUNT && first.names === names, `${first.files} 件`);
 
+// 動画の情報を持たない、以前の版で保存した形にする（情報があれば、開くときに動画を読み込まない）
+await page.evaluate(
+  () =>
+    new Promise((done) => {
+      const open = indexedDB.open('slideshow-maker');
+      open.onsuccess = () => {
+        const tx = open.result.transaction('media', 'readwrite');
+        const store = tx.objectStore('media');
+        const keys = store.getAllKeys();
+        keys.onsuccess = () => {
+          for (const key of keys.result) if (String(key).includes('/meta/')) store.delete(key);
+        };
+        tx.oncomplete = () => {
+          open.result.close();
+          done();
+        };
+      };
+    }),
+);
+
 // 1/3 の動画が読めない状態で開き直し、自動保存が走るまで待つ
 await page.evaluate(() => sessionStorage.setItem('break', '1'));
 let opened = Date.now();

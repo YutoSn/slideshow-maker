@@ -181,14 +181,47 @@ async function withVideoSlot<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+function createVideo(): HTMLVideoElement {
+  const video = document.createElement('video');
+  trackFrames(video);
+  video.muted = true; // 音は曲を使うので鳴らさない
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.crossOrigin = 'anonymous';
+  return video;
+}
+
+/** 動画を開かずに素材を作り直すための情報。プロジェクトと一緒に保存する */
+export type VideoMeta = Pick<
+  MediaItem,
+  'width' | 'height' | 'duration' | 'thumbnail' | 'takenAt' | 'takenAtSource' | 'lowresBlob'
+>;
+
+export function videoMeta(item: MediaItem): VideoMeta | undefined {
+  if (item.kind !== 'video') return undefined;
+  const { width, height, duration, thumbnail, takenAt, takenAtSource, lowresBlob } = item;
+  return { width, height, duration, thumbnail, takenAt, takenAtSource, lowresBlob };
+}
+
+/** 保存しておいた情報から、動画の素材を作り直す。動画そのものは開かないので、本数が多くてもすぐ終わる。 */
+export async function restoreVideo(file: File, meta: VideoMeta): Promise<MediaItem> {
+  const lowres = meta.lowresBlob
+    ? await createImageBitmap(meta.lowresBlob).catch(() => undefined)
+    : undefined;
+  return {
+    ...meta,
+    id: mediaIdFor(file),
+    name: file.name,
+    url: URL.createObjectURL(file),
+    kind: 'video',
+    element: createVideo(),
+    lowres,
+  };
+}
+
 function loadVideo(file: File, url: string): Promise<LoadedMedia | null> {
   return new Promise((resolve) => {
-    const video = document.createElement('video');
-    trackFrames(video);
-    video.muted = true; // 音は曲を使うので鳴らさない
-    video.playsInline = true;
-    video.preload = 'auto';
-    video.crossOrigin = 'anonymous';
+    const video = createVideo();
 
     let settled = false;
     const done = (item: LoadedMedia | null) => {
@@ -207,9 +240,12 @@ function loadVideo(file: File, url: string): Promise<LoadedMedia | null> {
     const timer = setTimeout(() => done(null), VIDEO_TIMEOUT_MS);
 
     video.onloadeddata = () => {
-      const finish = () => {
+      const finish = async () => {
         const { videoWidth, videoHeight } = video;
         const lowres = grabFrame(video, videoWidth, videoHeight, LOWRES_EDGE);
+        const lowresBlob = await new Promise<Blob | null>((ready) =>
+          lowres.toBlob(ready, 'image/jpeg', 0.8),
+        );
         done({
           id: mediaIdFor(file),
           name: file.name,
@@ -221,16 +257,17 @@ function loadVideo(file: File, url: string): Promise<LoadedMedia | null> {
           duration: Number.isFinite(video.duration) ? video.duration : 0,
           thumbnail: grabFrame(lowres, videoWidth, videoHeight, THUMB_EDGE).toDataURL('image/jpeg', 0.7),
           lowres,
+          lowresBlob: lowresBlob ?? undefined,
         });
       };
 
       // 先頭は真っ黒なことが多いので、少し進めた位置のコマを使う
       const at = Math.min(0.4, (video.duration || 1) * 0.1);
       if (video.currentTime < at - 0.01) {
-        video.onseeked = finish;
+        video.onseeked = () => void finish();
         video.currentTime = at;
       } else {
-        finish();
+        void finish();
       }
     };
 

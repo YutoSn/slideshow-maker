@@ -1,4 +1,5 @@
 import type { BeatAnalysis } from './beatDetect';
+import type { VideoMeta } from './loadMedia';
 import type { PhotoFocus } from './renderer';
 import type { ProjectSettings, SegmentOverride } from './types';
 
@@ -26,6 +27,10 @@ export interface StoredMedia {
   id: string;
   name: string;
   file: File;
+  /** 動画の情報。あれば、開くときに動画を読み込まずに済む */
+  meta?: VideoMeta;
+  /** 編集用の軽い版（proxies.ts）。無くても作り直せる */
+  proxy?: Blob;
 }
 
 /** 開いたときに読み込めなかった素材。並び順を保って保存し続けるため、元の位置も覚えておく */
@@ -144,6 +149,20 @@ function photoKey(projectId: string, mediaId: string): string {
   return `${projectId}/photo/${mediaId}`;
 }
 
+/** 素材から作ったもの。元の素材があるあいだだけ残し、無くなれば一緒に消す */
+type Derived = 'meta' | 'proxy';
+
+function derivedKey(projectId: string, kind: Derived, mediaId: string): string {
+  return `${projectId}/${kind}/${mediaId}`;
+}
+
+/** 軽い版まで入れると容量が足りないプロジェクト。以降は軽い版を保存しない */
+const noRoomForProxies = new Set<string>();
+
+function isQuotaError(cause: unknown): boolean {
+  return cause instanceof DOMException && cause.name === 'QuotaExceededError';
+}
+
 function audioKey(projectId: string, file: File): string {
   return `${projectId}/audio/${file.name}-${file.size}-${file.lastModified}`;
 }
@@ -177,12 +196,73 @@ function complete(tx: IDBTransaction): Promise<void> {
   });
 }
 
+/**
+ * プロジェクトを保存する。容量が足りないときは、作り直せる軽い版をあきらめて、
+ * 元の素材と編集内容だけでも残す。
+ */
 export async function saveProject(project: StoredProject): Promise<void> {
+  try {
+    await writeProject(project);
+  } catch (cause) {
+    if (!isQuotaError(cause) || noRoomForProxies.has(project.id)) throw cause;
+    noRoomForProxies.add(project.id);
+    // 先に消して場所を空けてから書く（同じトランザクションでは、消したぶんを使えないことがある）
+    const prefix = derivedKey(project.id, 'proxy', '');
+    await run(MEDIA, 'readwrite', (store) =>
+      store.delete(IDBKeyRange.bound(prefix, `${prefix}\uffff`)),
+    );
+    storedKeys.delete(project.id);
+    await writeProject(project);
+  }
+}
+
+/**
+ * できあがった軽い版を保存する。元の素材がまだ保存されていなければ何もしない
+ * （次の saveProject でまとめて書かれる）。
+ */
+export async function saveProxy(projectId: string, mediaId: string, proxy: Blob): Promise<void> {
+  if (noRoomForProxies.has(projectId)) return;
+  const db = await openDb();
+  try {
+    const key = derivedKey(projectId, 'proxy', mediaId);
+    const tx = db.transaction(MEDIA, 'readwrite');
+    const media = tx.objectStore(MEDIA);
+    let written = false;
+    const original = media.getKey(photoKey(projectId, mediaId));
+    original.onsuccess = () => {
+      if (original.result === undefined) return;
+      media.put(proxy, key);
+      written = true;
+    };
+    await complete(tx);
+    if (written) storedKeys.get(projectId)?.add(key);
+  } catch (cause) {
+    // 入りきらなくても、この画面を開いているあいだは手元の軽い版を使える
+    if (!isQuotaError(cause)) throw cause;
+    noRoomForProxies.add(projectId);
+  } finally {
+    db.close();
+  }
+}
+
+async function writeProject(project: StoredProject): Promise<void> {
+  const withProxies = !noRoomForProxies.has(project.id);
   const db = await openDb();
   try {
     const known = await knownKeys(db, project.id);
-    const wanted = new Map<string, File>();
-    for (const photo of project.photos) wanted.set(photoKey(project.id, photo.id), photo.file);
+    const wanted = new Map<string, File | Blob | VideoMeta>();
+    /** 渡されなくても、保存済みなら残しておくもの */
+    const keep = new Set<string>();
+    for (const { id, file, meta, proxy } of project.photos) {
+      wanted.set(photoKey(project.id, id), file);
+      const metaKey = derivedKey(project.id, 'meta', id);
+      const proxyKey = derivedKey(project.id, 'proxy', id);
+      keep.add(metaKey);
+      if (meta) wanted.set(metaKey, meta);
+      if (!withProxies) continue;
+      keep.add(proxyKey);
+      if (proxy) wanted.set(proxyKey, proxy);
+    }
     const audioRef = project.audio
       ? { key: audioKey(project.id, project.audio), name: project.audio.name }
       : null;
@@ -204,12 +284,12 @@ export async function saveProject(project: StoredProject): Promise<void> {
     const tx = db.transaction([PROJECTS, MEDIA, META], 'readwrite');
     const media = tx.objectStore(MEDIA);
     const added: string[] = [];
-    for (const [key, file] of wanted) {
+    for (const [key, value] of wanted) {
       if (known.has(key)) continue;
-      media.put(file, key);
+      media.put(value, key);
       added.push(key);
     }
-    const removed = [...known].filter((key) => !wanted.has(key));
+    const removed = [...known].filter((key) => !wanted.has(key) && !keep.has(key));
     for (const key of removed) media.delete(key);
     tx.objectStore(PROJECTS).put(record);
     tx.objectStore(META).put(project.id, LAST_OPENED);
@@ -244,7 +324,10 @@ export async function loadProject(id: string): Promise<StoredProject | null> {
     for (const photo of record.photos) {
       // 古い版は File を直接持っている
       const file = photo.file ?? (await get<File>(MEDIA, photoKey(id, photo.id)));
-      if (file) photos.push({ id: photo.id, name: photo.name, file });
+      if (!file) continue;
+      const meta = await get<VideoMeta>(MEDIA, derivedKey(id, 'meta', photo.id));
+      const proxy = await get<Blob>(MEDIA, derivedKey(id, 'proxy', photo.id));
+      photos.push({ id: photo.id, name: photo.name, file, meta, proxy });
     }
     const audio = record.audio ?? (record.audioRef ? await get<File>(MEDIA, record.audioRef.key) : undefined);
 

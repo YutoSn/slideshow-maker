@@ -130,7 +130,7 @@ async function seekVideosAt(
     // 同じ動画を続けて使うときは、いまのカットに合わせる（プレビューと同じ）
     if (!item || !isVideo(item) || active.has(item.element)) continue;
     active.add(item.element);
-    await waitForFrame(item);
+    await waitForFrame(item, { original: true });
     if (item.element.error) continue;
     await seekVideo(item.element, clipTimeFor(segment, item, Math.max(time, segment.start)));
   }
@@ -161,8 +161,8 @@ export async function exportOffline(
     prepareMedia(render.media, width, height),
     audioForEncoding(audioFile),
   ]);
-  // プレビュー用の縮めた画像ではなく、書き出し用に用意した画像で描く
-  const job: RenderContext = { ...render, media, imageFor: undefined };
+  // プレビュー用の縮めた画像や軽い動画ではなく、書き出し用の画像と元の動画で描く
+  const job: RenderContext = { ...render, media, imageFor: undefined, original: true };
   pauseAllVideos(job.media);
 
   const format =

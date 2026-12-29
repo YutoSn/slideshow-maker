@@ -82,8 +82,8 @@ async function exportRealtime(
   if (!ctx) throw new Error('2D コンテキストを取得できませんでした');
 
   const { media, release } = await prepareMedia(render.media, width, height);
-  // プレビュー用の縮めた画像ではなく、書き出し用に用意した画像で描く
-  const job: RenderContext = { ...render, media, imageFor: undefined };
+  // プレビュー用の縮めた画像や軽い動画ではなく、書き出し用の画像と元の動画で描く
+  const job: RenderContext = { ...render, media, imageFor: undefined, original: true };
 
   const audio = new Audio(URL.createObjectURL(audioFile));
   audio.crossOrigin = 'anonymous';
@@ -189,7 +189,7 @@ async function exportRealtime(
   await audioContext.resume();
   // 先頭のコマを合わせてから録り始める
   const first = job.media.get(job.segments[0]?.mediaId);
-  if (first && isVideo(first)) await waitForFrame(first);
+  if (first && isVideo(first)) await waitForFrame(first, { original: true });
   syncVideos(job, 0, false, transitionSeconds);
   renderFrame(ctx, 0, job);
   recorder.start(1000);
