@@ -19,9 +19,10 @@ import {
   type ExportContainer,
   type ExportOptions,
 } from './exportShared';
-import { renderFrame, segmentAt, type RenderContext } from './renderer';
-import { isVideo, type Segment } from './types';
-import { clipTimeFor, pauseAllVideos } from './videoSync';
+import { renderFrame, type RenderContext } from './renderer';
+import { isVideo } from './types';
+import { trimVideos, waitForFrame } from './videoPool';
+import { clipTimeFor, pauseAllVideos, segmentsOnScreen } from './videoSync';
 
 /**
  * WebCodecs による書き出し。mediabunny ごと重いので、書き出すときにだけ読み込む
@@ -123,18 +124,17 @@ async function seekVideosAt(
   time: number,
   transitionSeconds: number,
 ): Promise<void> {
-  const { segments, media } = job;
-  if (segments.length === 0) return;
-  const index = segmentAt(segments, time);
-  const involved: Segment[] = [segments[index]];
-  const previous = segments[index - 1];
-  if (previous && time - segments[index].start < transitionSeconds) involved.push(previous);
-
-  for (const segment of involved) {
-    const item = media.get(segment.mediaId);
-    if (!item || !isVideo(item)) continue;
+  const active = new Set<HTMLVideoElement>();
+  for (const segment of segmentsOnScreen(job.segments, time, transitionSeconds)) {
+    const item = job.media.get(segment.mediaId);
+    // 同じ動画を続けて使うときは、いまのカットに合わせる（プレビューと同じ）
+    if (!item || !isVideo(item) || active.has(item.element)) continue;
+    active.add(item.element);
+    await waitForFrame(item);
+    if (item.element.error) continue;
     await seekVideo(item.element, clipTimeFor(segment, item, Math.max(time, segment.start)));
   }
+  trimVideos(active);
 }
 
 /**

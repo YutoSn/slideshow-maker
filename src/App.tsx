@@ -19,6 +19,8 @@ import {
   setLastOpenedId,
   type ProjectSummary,
   type StoredProject,
+  type UnreadableMedia,
+  withUnreadable,
 } from './engine/projectStore';
 import type { BeatAnalysis } from './engine/beatDetect';
 import {
@@ -34,13 +36,14 @@ import {
 import { coverSlack, renderFrame, segmentAt, type PhotoFocus } from './engine/renderer';
 import { isMediaFile, loadMedia, mediaIdFor } from './engine/loadMedia';
 import { emitPlayhead, onPlayhead } from './engine/playhead';
-import { pauseAllVideos, syncVideos } from './engine/videoSync';
+import { pauseAllVideos, segmentsOnScreen, syncVideos } from './engine/videoSync';
 import { applyOverrides, buildSegments, sortByTaken } from './engine/segments';
 import { alignToTwoPoints, rebuildGrid, shiftGrid, type GridAnchor } from './engine/beatGrid';
 import { startMetronome } from './engine/metronome';
 import { onPreviewReady, prefetchAround, previewImage } from './engine/previewImages';
 import { measureDrift, snapToOnset } from './engine/onsets';
 import {
+  isVideo,
   DEFAULT_SETTINGS,
   frameSize,
   normalizeSettings,
@@ -115,6 +118,8 @@ export default function App() {
   const [restored, setRestored] = useState<string | null>(null);
   // 写真の File 本体は保存にしか使わないので、描画用の MediaItem とは別に持つ
   const photoFiles = useRef<Map<string, File>>(new Map());
+  // 開いたときに読み込めなかった素材。画面には出せないが、保存からは消さない
+  const [unreadable, setUnreadable] = useState<UnreadableMedia[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -173,7 +178,7 @@ export default function App() {
       const skipped = results.length - next.length;
       if (skipped > 0) {
         setError(
-          `${skipped} 件は読み込めない形式か、壊れたファイルのため読み飛ばしました`,
+          `${skipped} 件は読み飛ばしました（読み込めない形式か、壊れたファイルか、読み込みに時間がかかりすぎたため）`,
         );
       }
       setPhotos((current) => {
@@ -300,14 +305,22 @@ export default function App() {
     const offReady = onPreviewReady(redraw);
 
     // 動画はシークが終わってから描かないと、前のコマのままになる
-    const pending = renderContext.segments[segmentAt(renderContext.segments, currentTime)];
-    const item = pending ? renderContext.media.get(pending.mediaId) : undefined;
-    if (item?.kind !== 'video') return offReady;
-    const video = item.element as HTMLVideoElement;
-    video.addEventListener('seeked', redraw);
+    // つないだばかりの動画は、最初のコマが出たときにも描き直す
+    const videos = segmentsOnScreen(renderContext.segments, currentTime, transitionSeconds)
+      .map((segment) => renderContext.media.get(segment.mediaId))
+      .filter((item) => item !== undefined)
+      .filter(isVideo)
+      .map((item) => item.element);
+    for (const video of videos) {
+      video.addEventListener('seeked', redraw);
+      video.addEventListener('loadeddata', redraw);
+    }
     return () => {
       offReady();
-      video.removeEventListener('seeked', redraw);
+      for (const video of videos) {
+        video.removeEventListener('seeked', redraw);
+        video.removeEventListener('loadeddata', redraw);
+      }
     };
   }, [renderContext, playing, currentTime, transitionSeconds]);
 
@@ -499,20 +512,6 @@ export default function App() {
     [],
   );
 
-  /** 保存済みの File から素材を作り直す。 */
-  const photosFromFiles = useCallback(
-    (files: { id: string; name: string; file: File }[]): Promise<MediaItem[]> =>
-      Promise.all(
-        files.map((entry) =>
-          loadMedia(entry.file).then((item) => {
-            if (item) photoFiles.current.set(item.id, entry.file);
-            return item;
-          }),
-        ),
-      ).then((list) => list.filter((p): p is MediaItem => p !== null)),
-    [],
-  );
-
   const refreshProjects = useCallback(() => {
     if (!isStorageAvailable()) return;
     void listProjects().then(setProjects);
@@ -521,7 +520,18 @@ export default function App() {
 
   const applyProject = useCallback(
     async (project: StoredProject) => {
-      const loaded = await photosFromFiles(project.photos);
+      const items = await Promise.all(project.photos.map((entry) => loadMedia(entry.file)));
+      const loaded: MediaItem[] = [];
+      const missing: UnreadableMedia[] = [];
+      items.forEach((item, index) => {
+        const entry = project.photos[index];
+        if (item) {
+          loaded.push(item);
+          photoFiles.current.set(item.id, entry.file);
+        } else {
+          missing.push({ ...entry, index });
+        }
+      });
       const restoredSettings = normalizeSettings(project.settings);
       // 開いた状態を起点にする（前のプロジェクトへは戻さない）
       resetHistory({
@@ -532,6 +542,16 @@ export default function App() {
         focus: project.focus,
       });
       setPhotos(loaded);
+      setUnreadable(missing);
+      setError(
+        missing.length > 0
+          ? `素材 ${missing.length} 点を読み込めませんでした（${missing
+              .slice(0, 3)
+              .map((entry) => entry.name)
+              .join('、')}${missing.length > 3 ? ' ほか' : ''}）。` +
+              '保存した素材は消えていません。プロジェクトを開き直すと、もう一度読み込みます。'
+          : null,
+      );
       setAudioFile(project.audio);
       setAnalysis(project.analysis);
       setSettings(restoredSettings);
@@ -543,7 +563,7 @@ export default function App() {
       setSelectedId(null);
       setCurrentTime(0);
     },
-    [photosFromFiles, resetHistory],
+    [resetHistory],
   );
 
   const persist = useCallback(async () => {
@@ -558,11 +578,10 @@ export default function App() {
         id,
         name: projectName.trim() || '無題のプロジェクト',
         updatedAt: Date.now(),
-        photos: photos.map((p) => ({
-          id: p.id,
-          name: p.name,
-          file: photoFiles.current.get(p.id)!,
-        })),
+        photos: withUnreadable(
+          photos.map((p) => ({ id: p.id, name: p.name, file: photoFiles.current.get(p.id)! })),
+          unreadable,
+        ),
         audio: audioFile,
         analysis,
         settings,
@@ -583,7 +602,7 @@ export default function App() {
             : '保存できませんでした',
       );
     }
-  }, [photos, audioFile, analysis, settings, overrides, focus, projectId, projectName, refreshProjects]);
+  }, [photos, unreadable, audioFile, analysis, settings, overrides, focus, projectId, projectName, refreshProjects]);
 
   // 起動時に、前回開いていたプロジェクトを復元する
   useEffect(() => {
@@ -636,6 +655,7 @@ export default function App() {
     const noFocus: Record<string, PhotoFocus> = {};
     resetHistory({ photos: noPhotos, analysis: null, overrides: noOverrides, focus: noFocus });
     setPhotos(noPhotos);
+    setUnreadable([]);
     setAudioFile(null);
     setAnalysis(null);
     setOverrides(noOverrides);

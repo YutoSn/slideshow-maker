@@ -1,6 +1,7 @@
 import type { BeatAnalysis } from './beatDetect';
 import { seededRandom } from './segments';
-import type { FitMode, LookFilter, MediaItem, ProjectSettings, Segment } from './types';
+import { isVideo, type FitMode, type LookFilter, type MediaItem, type ProjectSettings, type Segment } from './types';
+import { videoImage } from './videoPool';
 
 export interface RenderContext {
   segments: Segment[];
@@ -223,7 +224,8 @@ function blurScratch(item: MediaItem, width: number, height: number): HTMLCanvas
   const dh = item.height * cover;
   ctx.clearRect(0, 0, w, h);
   // ぼかしに使うだけなので、写真は小さな代役で十分（元の大きな画像は描かない）
-  ctx.drawImage(item.lowres ?? item.element, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  const image = isVideo(item) ? videoImage(item) : (item.lowres ?? item.element);
+  ctx.drawImage(image, (w - dw) / 2, (h - dh) / 2, dw, dh);
 
   if (blurCache.size > 60) blurCache.clear();
   blurCache.set(key, canvas);
@@ -326,7 +328,9 @@ export function renderFrame(
     const framing = focus[target.mediaId] ?? NO_FOCUS;
     const offsetX = kb.fromX + (kb.toX - kb.fromX) * eased + framing.x + shift;
     const offsetY = kb.fromY + (kb.toY - kb.fromY) * eased + framing.y;
-    const image = render.imageFor?.(source) ?? source.element;
+    const image = isVideo(source)
+      ? videoImage(source)
+      : (render.imageFor?.(source) ?? source.element);
     drawPhoto(ctx, source, image, width, height, scale, offsetX, offsetY, alpha, target.fit);
   };
 

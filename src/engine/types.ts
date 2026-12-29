@@ -9,6 +9,7 @@ export interface MediaItem {
   kind: MediaKind;
   /**
    * canvas に描ける実体。写真なら img、動画なら video。
+   * video の中身は、使うときにだけつなぐ（videoPool.ts）。
    * 書き出しでは、写真を縮小・デコード済みの ImageBitmap に差し替える。
    */
   element: HTMLImageElement | HTMLVideoElement | ImageBitmap;
@@ -23,8 +24,9 @@ export interface MediaItem {
   /** metadata: 写真・動画に記録された日時 / file: 記録が無くファイルの日付で代用した */
   takenAtSource: CaptureDateSource;
   /**
-   * 写真を小さく縮めたもの。プレビュー用の画像が間に合わないときの代役と、
-   * ぼかし背景に使う（元の大きな画像を描くと重いため）
+   * 小さく縮めたもの。写真では、プレビュー用の画像が間に合わないときの代役と、
+   * ぼかし背景に使う（元の大きな画像を描くと重いため）。
+   * 動画では、コマがまだ出ていないときの代役に使う
    */
   lowres?: ImageBitmap | HTMLCanvasElement;
 }

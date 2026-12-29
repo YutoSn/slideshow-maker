@@ -28,6 +28,27 @@ export interface StoredMedia {
   file: File;
 }
 
+/** 開いたときに読み込めなかった素材。並び順を保って保存し続けるため、元の位置も覚えておく */
+export interface UnreadableMedia extends StoredMedia {
+  index: number;
+}
+
+/**
+ * 保存する素材の一覧に、読み込めなかった素材を元の位置へ戻す。
+ *
+ * 保存では、一覧に無い素材を保存領域から消す。読み込めなかったものを抜いたまま
+ * 自動保存すると、一時的に読めなかっただけの素材まで失われてしまう。
+ */
+export function withUnreadable(photos: StoredMedia[], unreadable: UnreadableMedia[]): StoredMedia[] {
+  const merged = [...photos];
+  const present = new Set(photos.map((p) => p.id));
+  for (const { index, id, name, file } of unreadable) {
+    // 同じ素材を入れ直して読めたなら、そちらを使う
+    if (!present.has(id)) merged.splice(index, 0, { id, name, file });
+  }
+  return merged;
+}
+
 export interface StoredProject {
   id: string;
   name: string;

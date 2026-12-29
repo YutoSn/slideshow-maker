@@ -8,6 +8,8 @@ import {
 } from './exportShared';
 import { createMediaClock } from './mediaClock';
 import { renderFrame, type RenderContext } from './renderer';
+import { isVideo } from './types';
+import { waitForFrame } from './videoPool';
 import { pauseAllVideos, syncVideos } from './videoSync';
 import { fixWebmDuration } from './webmDuration';
 
@@ -186,6 +188,8 @@ async function exportRealtime(
 
   await audioContext.resume();
   // 先頭のコマを合わせてから録り始める
+  const first = job.media.get(job.segments[0]?.mediaId);
+  if (first && isVideo(first)) await waitForFrame(first);
   syncVideos(job, 0, false, transitionSeconds);
   renderFrame(ctx, 0, job);
   recorder.start(1000);
