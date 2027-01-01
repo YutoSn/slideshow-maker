@@ -347,7 +347,8 @@ export default function App() {
    */
   const selectCut = useCallback(
     (segment: Segment) => {
-      const settled = segment.start + transitionSeconds;
+      // 重ねずに切り替わるカットでも、先頭ちょうどは時刻の丸めで前のカットになり得るので、少し中へ入る
+      const settled = segment.start + (segment.transition === 'none' ? 0.03 : transitionSeconds);
       const middle = (segment.start + segment.end) / 2;
       setSelectedId(segment.id);
       seek(Math.min(Math.max(settled, segment.start), Math.max(middle, segment.start)));
@@ -793,7 +794,7 @@ export default function App() {
       if (container !== 'mp4') {
         setExportNotice(
           'このブラウザでは MP4 を作れないため、WebM で書き出しました。' +
-            'MP4 が必要なときは Chrome か Edge でお試しください。',
+            'MP4 が必要なときは、画質を 1080p 以下にするか、Chrome か Edge でお試しください。',
         );
       }
       setTimeout(() => URL.revokeObjectURL(url), 10000);

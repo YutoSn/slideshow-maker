@@ -45,7 +45,9 @@ export function isVideo(item: MediaItem): item is MediaItem & { element: HTMLVid
   return item.kind === 'video';
 }
 
+/** none は重ねずに、拍の頭でぱっと切り替える */
 export type TransitionKind =
+  | 'none'
   | 'crossfade'
   | 'slide'
   | 'slideUp'
@@ -144,16 +146,21 @@ export interface ProjectSettings {
   order: MediaOrder;
 }
 
+/** 演出をすべて切った状態。新しいプロジェクトの初期値にも使う */
+export const NO_EFFECTS = {
+  beatPulse: 0,
+  kenBurns: 0,
+  shake: 0,
+  vignette: 0,
+  filter: 'none',
+  transition: 'none',
+} as const satisfies Partial<ProjectSettings>;
+
 export const DEFAULT_SETTINGS: ProjectSettings = {
+  ...NO_EFFECTS,
   aspect: 'landscape',
   beatsPerPhoto: 8,
   transitionBeats: 1,
-  beatPulse: 0.035,
-  kenBurns: 0.12,
-  shake: 0,
-  vignette: 0.18,
-  filter: 'none',
-  transition: 'mixed',
   fit: 'cover',
   background: 'blur',
   backgroundColor: '#101018',

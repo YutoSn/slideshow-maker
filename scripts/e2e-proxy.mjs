@@ -144,11 +144,19 @@ const compared = await page.evaluate(async (list) => {
     await new Promise((done) => (video.onloadeddata = done));
     return video;
   };
+  const shown = (video) => {
+    const frame = new VideoFrame(video);
+    const time = frame.timestamp / 1e6;
+    frame.close();
+    return time;
+  };
   const pick = async (video, time) => {
     await new Promise((done) => {
       video.onseeked = done;
       video.currentTime = time;
     });
+    // 重いときは、seeked の後も前のコマが残っていることがある
+    for (let i = 0; i < 200 && Math.abs(shown(video) - time) > 0.05; i++) await new Promise((done) => setTimeout(done, 5));
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 60;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -163,15 +171,18 @@ const compared = await page.evaluate(async (list) => {
     const files = [await get('photo'), await get('proxy')];
     const [a, b] = await Promise.all(files.map(load));
     let worst = 0;
+    const detail = [];
     for (const time of [0.25, 1.51, 2.27, 3.55]) {
       const [x, y] = [await pick(a, time), await pick(b, time)];
       worst = Math.max(worst, ...x.map((v, i) => Math.abs(v - y[i])));
+      detail.push(`${time} 秒: 元 ${x}（${shown(a).toFixed(2)}） 軽い版 ${y}（${shown(b).toFixed(2)}）`);
     }
-    out.push({ name, from: `${a.videoWidth}x${a.videoHeight}`, to: `${b.videoWidth}x${b.videoHeight}`, worst, gap: Math.abs(a.duration - b.duration) });
+    out.push({ name, from: `${a.videoWidth}x${a.videoHeight}`, to: `${b.videoWidth}x${b.videoHeight}`, worst, detail, gap: Math.abs(a.duration - b.duration) });
   }
   return out;
 }, ['wide.mp4', 'fast.mp4', 'tall.mp4']);
-for (const { name, from, to, worst, gap } of compared) {
+for (const { name, from, to, worst, gap, detail } of compared) {
+  if (worst > 4) console.log(detail.join('\n'));
   // 明るさは 1 秒で約 44 変わるので、差 4 はおよそ 0.1 秒
   expect(`${name}: 時刻と向きが元と合う`, worst <= 4 && gap < 0.1, `明るさの差 ${worst} / 長さの差 ${gap.toFixed(3)} 秒`);
   expect(`${name}: 長い辺 1280 で向きも同じ`, to === (name === 'tall.mp4' ? '720x1280' : '1280x720'), `${from} → ${to}`);

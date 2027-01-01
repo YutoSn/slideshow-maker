@@ -21,20 +21,24 @@ export {
   type ExportResult,
 } from './exportShared';
 
-export type QualityPreset = 'full' | 'high' | 'standard' | 'light';
+export type QualityPreset = 'ultra' | 'full' | 'standard' | 'medium' | 'light';
 
 /**
  * 画質の段階。大きさは短い辺で決め、向き（横長・縦長）は書き出し時に当てはめる
  * （`frameSize()`）。縦長でも画素数は同じなので、ビットレートも同じでよい。
+ *
+ * スマホの元動画（H.264）は 1080p でおよそ 16Mbps、4K で 45Mbps ある。
+ * これより大きく下げると、細かい模様や動きのある場面が目に見えて崩れる。
  */
 export const QUALITY_PRESETS: Record<
   QualityPreset,
   { label: string; shortSide: number; videoBitsPerSecond: number }
 > = {
-  full: { label: '最高画質（1080p）', shortSide: 1080, videoBitsPerSecond: 8_000_000 },
-  high: { label: '高画質（720p）', shortSide: 720, videoBitsPerSecond: 4_000_000 },
-  standard: { label: '標準（720p）', shortSide: 720, videoBitsPerSecond: 1_500_000 },
-  light: { label: '軽量（540p）', shortSide: 540, videoBitsPerSecond: 600_000 },
+  ultra: { label: '最高画質（4K）', shortSide: 2160, videoBitsPerSecond: 45_000_000 },
+  full: { label: '高画質（1080p）', shortSide: 1080, videoBitsPerSecond: 20_000_000 },
+  standard: { label: '標準（1080p）', shortSide: 1080, videoBitsPerSecond: 12_000_000 },
+  medium: { label: '軽め（720p）', shortSide: 720, videoBitsPerSecond: 5_000_000 },
+  light: { label: '軽量（540p）', shortSide: 540, videoBitsPerSecond: 1_500_000 },
 };
 
 /** 書き出し後のおおよそのファイルサイズ（MB）。 */

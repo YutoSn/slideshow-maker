@@ -12,6 +12,7 @@ import {
   type VideoCodec,
 } from 'mediabunny';
 import { decodeAudioFile } from './audio';
+import { createBlobTarget } from './blobTarget';
 import {
   ExportAborted,
   PROGRESS_INTERVAL_MS,
@@ -103,20 +104,78 @@ async function audioForEncoding(file: File): Promise<AudioBuffer> {
   return offline.startRendering();
 }
 
-/** 動画のシークが終わるのを待つ（終わらないときも固まらないよう上限を設ける） */
-function seekVideo(video: HTMLVideoElement, time: number): Promise<void> {
-  if (Math.abs(video.currentTime - time) < 0.001 && video.readyState >= 2) return Promise.resolve();
-  return new Promise((resolve) => {
+/** いま描かれるコマの、動画の中での時刻（秒）。分からないときは null */
+function shownFrameTime(video: HTMLVideoElement): number | null {
+  try {
+    const frame = new VideoFrame(video);
+    const time = frame.timestamp / 1_000_000;
+    frame.close();
+    return time;
+  } catch {
+    return null; // コマがまだ無い
+  }
+}
+
+/** 狙った時刻と映るコマの時刻の、正常な差の上限。コマの間隔が長い動画では、待ってみて覚える */
+const frameGaps = new WeakMap<HTMLVideoElement, number>();
+const DEFAULT_FRAME_GAP = 1 / 30 + 0.002;
+/** 覚える差の上限（15fps ぶん）。広げすぎると、古いコマを見逃す */
+const MAX_FRAME_GAP = 1 / 15 + 0.002;
+const STALE_FRAME_WAIT_MS = 300;
+const SEEK_WAIT_MS = 2000;
+
+/**
+ * シーク後のコマが実際に出るまで待つ。
+ * 端末が重いと、seeked が来ても前のコマが残っていることがあり、そのまま描くと
+ * 古いコマが書き出した動画に混ざる。
+ */
+async function waitForSeekedFrame(
+  video: HTMLVideoElement,
+  time: number,
+  before: number | null,
+): Promise<void> {
+  const start = performance.now();
+  let arrived = start;
+  for (;;) {
+    const now = performance.now();
+    // シークがまだ続いているあいだは、遅れているだけなので待つ
+    if (video.seeking && now - start < SEEK_WAIT_MS) arrived = now;
+    const shown = shownFrameTime(video);
+    const gap = shown === null ? Infinity : Math.abs(time - shown);
+    if (gap <= (frameGaps.get(video) ?? DEFAULT_FRAME_GAP)) return;
+    if (!video.seeking && shown !== null && shown !== before) return;
+    if (now - arrived > STALE_FRAME_WAIT_MS) {
+      if (gap <= MAX_FRAME_GAP) frameGaps.set(video, gap + 0.002);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 4));
+  }
+}
+
+/** 動画のシークが終わり、そのコマが出るのを待つ（終わらないときも固まらないよう上限を設ける） */
+async function seekVideo(video: HTMLVideoElement, time: number): Promise<void> {
+  if (Math.abs(video.currentTime - time) < 0.001 && video.readyState >= 2) return;
+  const before = shownFrameTime(video);
+  await new Promise<void>((resolve) => {
     const done = () => {
       clearTimeout(timer);
       video.removeEventListener('seeked', done);
       resolve();
     };
-    const timer = setTimeout(done, 2000);
+    const timer = setTimeout(done, SEEK_WAIT_MS);
     video.addEventListener('seeked', done);
     video.currentTime = time;
   });
+  await waitForSeekedFrame(video, time, before);
 }
+
+/**
+ * 狙う時刻を、コマの境目から少し後ろへずらす量（秒）。
+ * 境目ちょうどを狙うと、時刻の丸めでひとつ前のコマが出ることがあり、30fps の動画では
+ * 3 コマに 1 コマが前と同じになってカクついていた。30fps の 1 コマの 1/4 なら、
+ * 丸め（スマホの動画で約 0.002 秒）より大きく、次のコマには届かない。
+ */
+const SEEK_MARGIN = 1 / 120;
 
 /** この時刻に映る（トランジションで重なる前のカットも含む）動画を、正しいコマに合わせる */
 async function seekVideosAt(
@@ -132,7 +191,8 @@ async function seekVideosAt(
     active.add(item.element);
     await waitForFrame(item, { original: true });
     if (item.element.error) continue;
-    await seekVideo(item.element, clipTimeFor(segment, item, Math.max(time, segment.start)));
+    const at = clipTimeFor(segment, item, Math.max(time, segment.start)) + SEEK_MARGIN;
+    await seekVideo(item.element, Math.min(at, Math.max(0, item.duration - 0.001)));
   }
   trimVideos(active);
 }
@@ -165,12 +225,18 @@ export async function exportOffline(
   const job: RenderContext = { ...render, media, imageFor: undefined, original: true };
   pauseAllVideos(job.media);
 
-  const format =
-    codecs.container === 'mp4'
-      ? // 先頭に目次（moov）を置く。スマホなどで読み込みながら再生できる
-        new Mp4OutputFormat({ fastStart: 'in-memory' })
-      : new WebMOutputFormat();
-  const output = new Output({ format, target: new BufferTarget() });
+  const duration = job.analysis.duration;
+  const total = Math.max(1, Math.round(duration * fps));
+
+  const isMp4 = codecs.container === 'mp4';
+  const memory = isMp4 ? null : new BufferTarget();
+  const file = createBlobTarget('video/mp4');
+  const output = new Output({
+    // MP4 は先頭に目次（moov）の場所を空けておき、最後に書き込む。
+    // スマホなどで読み込みながら再生できる
+    format: isMp4 ? new Mp4OutputFormat({ fastStart: 'reserve' }) : new WebMOutputFormat(),
+    target: memory ?? file.target,
+  });
   const video = new CanvasSource(canvas, {
     codec: codecs.video,
     quality: new Quality({ bitrate: videoBitsPerSecond }),
@@ -180,12 +246,11 @@ export async function exportOffline(
     codec: codecs.audio,
     quality: new Quality({ bitrate: audioBitsPerSecond }),
   });
-  output.addVideoTrack(video, { frameRate: fps });
-  output.addAudioTrack(audio);
+  // 目次の場所を空けるための見込み。音声は 1 つ約 10ms と短めに見て、余裕を足す
+  output.addVideoTrack(video, { frameRate: fps, maximumPacketCount: total + 30 });
+  output.addAudioTrack(audio, { maximumPacketCount: Math.ceil(duration * 100 * 1.33) + 100 });
 
-  const duration = job.analysis.duration;
   const transitionSeconds = (job.settings.transitionBeats * 60) / job.analysis.bpm;
-  const total = Math.max(1, Math.round(duration * fps));
 
   try {
     await output.start();
@@ -216,9 +281,9 @@ export async function exportOffline(
     await output.finalize();
     onProgress(1);
 
-    const buffer = output.target.buffer;
-    if (!buffer) throw new Error('書き出した動画を取り出せませんでした');
-    return new Blob([buffer], { type: codecs.container === 'mp4' ? 'video/mp4' : 'video/webm' });
+    if (!memory) return file.finish();
+    if (!memory.buffer) throw new Error('書き出した動画を取り出せませんでした');
+    return new Blob([memory.buffer], { type: 'video/webm' });
   } catch (cause) {
     if (output.state !== 'finalized' && output.state !== 'canceled') await output.cancel();
     throw cause;

@@ -37,8 +37,9 @@ console.log('summary:', JSON.stringify(summary));
 await page.screenshot({ path: `${SHOTS}/01-loaded.png` });
 
 // 曲の各所へシークして、実際に別々の画が描かれることを確認
+// （演出なしでは、同じ写真のカットは同じ画になる。違う写真が映る時刻を選んでいる）
 const canvasHashes = [];
-for (const [i, t] of [4, 40, 95, 150, 220].entries()) {
+for (const [i, t] of [4, 40, 95, 150, 200].entries()) {
   await page.evaluate((time) => {
     const audio = document.querySelector('audio');
     if (audio) audio.currentTime = time;

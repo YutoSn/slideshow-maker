@@ -39,10 +39,11 @@ export function segmentsOnScreen(
 ): Segment[] {
   if (segments.length === 0) return [];
   const index = segmentAt(segments, time);
+  const current = segments[index];
   const previous = segments[index - 1];
-  return previous && time - segments[index].start < transitionSeconds
-    ? [segments[index], previous]
-    : [segments[index]];
+  return previous && current.transition !== 'none' && time - current.start < transitionSeconds
+    ? [current, previous]
+    : [current];
 }
 
 /**

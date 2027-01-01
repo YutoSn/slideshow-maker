@@ -344,7 +344,8 @@ export function renderFrame(
 
   const sinceStart = time - segment.start;
   const previous = segments[index - 1];
-  const isTransitioning = previous && sinceStart < transitionSeconds && transitionSeconds > 0;
+  const isTransitioning =
+    previous && segment.transition !== 'none' && sinceStart < transitionSeconds && transitionSeconds > 0;
 
   const finish = () => {
     ctx.restore();
