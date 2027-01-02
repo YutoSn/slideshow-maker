@@ -8,6 +8,7 @@ export const FIT_LABELS: Record<FitMode, string> = {
 };
 
 export const TRANSITION_LABELS: Record<TransitionKind | 'mixed', string> = {
+  none: 'なし（ぱっと切り替える）',
   mixed: 'おまかせ（混在）',
   crossfade: 'クロスフェード',
   slide: 'スライド（横）',
@@ -22,6 +23,7 @@ export const TRANSITION_LABELS: Record<TransitionKind | 'mixed', string> = {
 };
 
 export const TRANSITION_KINDS: TransitionKind[] = [
+  'none',
   'crossfade',
   'slide',
   'slideUp',

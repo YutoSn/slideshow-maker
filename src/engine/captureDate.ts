@@ -263,14 +263,25 @@ async function videoDate(file: File): Promise<number | null> {
   }
 }
 
+/** 取り込み元（Google フォト）から分かっている撮影日時 */
+const knownDates = new WeakMap<File, number>();
+
+export function setKnownCaptureDate(file: File, time: number): void {
+  knownDates.set(file, time);
+}
+
 /** 素材の撮影日時を読む。読めなければファイルの日付で代用する */
 export async function readCaptureDate(file: File, kind: 'photo' | 'video'): Promise<CaptureDate> {
+  const known = knownDates.get(file) ?? null;
+  // 圧縮し直された動画に入っている日時は、撮影日時とは限らない
+  if (known !== null && kind === 'video') return { time: known, source: 'metadata' };
   let time: number | null = null;
   try {
     time = kind === 'video' ? await videoDate(file) : await photoDate(file);
   } catch {
     time = null;
   }
+  time ??= known;
   if (time !== null && Number.isFinite(time)) return { time, source: 'metadata' };
   return { time: file.lastModified || 0, source: 'file' };
 }

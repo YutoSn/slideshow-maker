@@ -9,6 +9,7 @@ export interface MediaItem {
   kind: MediaKind;
   /**
    * canvas に描ける実体。写真なら img、動画なら video。
+   * video の中身は、使うときにだけつなぐ（videoPool.ts）。
    * 書き出しでは、写真を縮小・デコード済みの ImageBitmap に差し替える。
    */
   element: HTMLImageElement | HTMLVideoElement | ImageBitmap;
@@ -23,10 +24,13 @@ export interface MediaItem {
   /** metadata: 写真・動画に記録された日時 / file: 記録が無くファイルの日付で代用した */
   takenAtSource: CaptureDateSource;
   /**
-   * 写真を小さく縮めたもの。プレビュー用の画像が間に合わないときの代役と、
-   * ぼかし背景に使う（元の大きな画像を描くと重いため）
+   * 小さく縮めたもの。写真では、プレビュー用の画像が間に合わないときの代役と、
+   * ぼかし背景に使う（元の大きな画像を描くと重いため）。
+   * 動画では、コマがまだ出ていないときの代役に使う
    */
   lowres?: ImageBitmap | HTMLCanvasElement;
+  /** 動画の lowres を JPEG にしたもの。保存しておき、開き直したときに読み込みを省く */
+  lowresBlob?: Blob;
 }
 
 export const MIN_VIDEO_RATE = 0.25;
@@ -41,7 +45,9 @@ export function isVideo(item: MediaItem): item is MediaItem & { element: HTMLVid
   return item.kind === 'video';
 }
 
+/** none は重ねずに、拍の頭でぱっと切り替える */
 export type TransitionKind =
+  | 'none'
   | 'crossfade'
   | 'slide'
   | 'slideUp'
@@ -140,16 +146,21 @@ export interface ProjectSettings {
   order: MediaOrder;
 }
 
+/** 演出をすべて切った状態。新しいプロジェクトの初期値にも使う */
+export const NO_EFFECTS = {
+  beatPulse: 0,
+  kenBurns: 0,
+  shake: 0,
+  vignette: 0,
+  filter: 'none',
+  transition: 'none',
+} as const satisfies Partial<ProjectSettings>;
+
 export const DEFAULT_SETTINGS: ProjectSettings = {
+  ...NO_EFFECTS,
   aspect: 'landscape',
   beatsPerPhoto: 8,
   transitionBeats: 1,
-  beatPulse: 0.035,
-  kenBurns: 0.12,
-  shake: 0,
-  vignette: 0.18,
-  filter: 'none',
-  transition: 'mixed',
   fit: 'cover',
   background: 'blur',
   backgroundColor: '#101018',

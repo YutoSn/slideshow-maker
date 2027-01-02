@@ -1,5 +1,6 @@
 import { readCaptureDate } from './captureDate';
 import type { MediaItem } from './types';
+import { detachVideo, trackFrames } from './videoPool';
 
 /**
  * ファイルから、canvas に描ける素材を作る。
@@ -144,79 +145,174 @@ async function loadPhoto(file: File, url: string): Promise<LoadedMedia | null> {
   };
 }
 
-/** 動画の先頭付近から 1 コマ取り出して、一覧用の小さな画像にする。 */
-function grabThumbnail(video: HTMLVideoElement): string {
+/** いま映っているコマを、長辺 edge px までの小さな画像にする。 */
+function grabFrame(source: HTMLVideoElement | HTMLCanvasElement, width: number, height: number, edge: number) {
   const canvas = document.createElement('canvas');
-  const scale = Math.min(1, 160 / Math.max(1, video.videoWidth));
-  canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-  canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
-  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', 0.7);
+  const scale = Math.min(1, edge / Math.max(1, width, height));
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  canvas.getContext('2d')?.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+/**
+ * 同時に開く動画の本数。
+ * 全部を一度に開くとデコーダを取り合って 1 本も終わらず、時間切れで
+ * 正常な動画まで「読めない」ことになっていた。
+ */
+const VIDEO_SLOTS = 2;
+/** 1 本にかける時間の上限（ミリ秒）。順番待ちの時間は含めない */
+const VIDEO_TIMEOUT_MS = 30_000;
+
+let busySlots = 0;
+const waiting: (() => void)[] = [];
+
+/** 空きが出るまで待ってから実行する。 */
+async function withVideoSlot<T>(work: () => Promise<T>): Promise<T> {
+  if (busySlots >= VIDEO_SLOTS) await new Promise<void>((resolve) => waiting.push(resolve));
+  else busySlots++;
+  try {
+    return await work();
+  } finally {
+    // 待っているものがあれば、空けずにそのまま譲る
+    const next = waiting.shift();
+    if (next) next();
+    else busySlots--;
+  }
+}
+
+function createVideo(): HTMLVideoElement {
+  const video = document.createElement('video');
+  trackFrames(video);
+  video.muted = true; // 音は曲を使うので鳴らさない
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.crossOrigin = 'anonymous';
+  return video;
+}
+
+/** 動画を開かずに素材を作り直すための情報。プロジェクトと一緒に保存する */
+export type VideoMeta = Pick<
+  MediaItem,
+  'width' | 'height' | 'duration' | 'thumbnail' | 'takenAt' | 'takenAtSource' | 'lowresBlob'
+>;
+
+export function videoMeta(item: MediaItem): VideoMeta | undefined {
+  if (item.kind !== 'video') return undefined;
+  const { width, height, duration, thumbnail, takenAt, takenAtSource, lowresBlob } = item;
+  return { width, height, duration, thumbnail, takenAt, takenAtSource, lowresBlob };
+}
+
+/** 保存しておいた情報から、動画の素材を作り直す。動画そのものは開かないので、本数が多くてもすぐ終わる。 */
+export async function restoreVideo(file: File, meta: VideoMeta): Promise<MediaItem> {
+  const lowres = meta.lowresBlob
+    ? await createImageBitmap(meta.lowresBlob).catch(() => undefined)
+    : undefined;
+  return {
+    ...meta,
+    id: mediaIdFor(file),
+    name: file.name,
+    url: URL.createObjectURL(file),
+    kind: 'video',
+    element: createVideo(),
+    lowres,
+  };
 }
 
 function loadVideo(file: File, url: string): Promise<LoadedMedia | null> {
   return new Promise((resolve) => {
-    const video = document.createElement('video');
-    video.src = url;
-    video.muted = true; // 音は曲を使うので鳴らさない
-    video.playsInline = true;
-    video.preload = 'auto';
-    video.crossOrigin = 'anonymous';
+    const video = createVideo();
 
     let settled = false;
     const done = (item: LoadedMedia | null) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      video.onloadeddata = null;
+      video.onseeked = null;
+      video.onerror = null;
+      // 使うときにつなぎ直すので、読み込みが済んだらデコーダを手放す
+      detachVideo(video);
+      if (!item) URL.revokeObjectURL(url);
       resolve(item);
     };
+    // 壊れたファイルで固まらないよう、頭打ちを設ける
+    const timer = setTimeout(() => done(null), VIDEO_TIMEOUT_MS);
 
     video.onloadeddata = () => {
-      const finish = () => {
+      const finish = async () => {
+        const { videoWidth, videoHeight } = video;
+        const lowres = grabFrame(video, videoWidth, videoHeight, LOWRES_EDGE);
+        const lowresBlob = await new Promise<Blob | null>((ready) =>
+          lowres.toBlob(ready, 'image/jpeg', 0.8),
+        );
         done({
           id: mediaIdFor(file),
           name: file.name,
           url,
           kind: 'video',
           element: video,
-          width: video.videoWidth,
-          height: video.videoHeight,
+          width: videoWidth,
+          height: videoHeight,
           duration: Number.isFinite(video.duration) ? video.duration : 0,
-          thumbnail: grabThumbnail(video) || url,
+          thumbnail: grabFrame(lowres, videoWidth, videoHeight, THUMB_EDGE).toDataURL('image/jpeg', 0.7),
+          lowres,
+          lowresBlob: lowresBlob ?? undefined,
         });
       };
 
       // 先頭は真っ黒なことが多いので、少し進めた位置のコマを使う
       const at = Math.min(0.4, (video.duration || 1) * 0.1);
       if (video.currentTime < at - 0.01) {
-        video.onseeked = () => {
-          video.onseeked = null;
-          finish();
-        };
+        video.onseeked = () => void finish();
         video.currentTime = at;
       } else {
-        finish();
+        void finish();
       }
     };
 
-    video.onerror = () => {
-      URL.revokeObjectURL(url);
-      done(null);
-    };
-
-    // 壊れたファイルで固まらないよう、頭打ちを設ける
-    setTimeout(() => {
-      if (!settled) {
-        URL.revokeObjectURL(url);
-        done(null);
-      }
-    }, 20000);
+    video.onerror = () => done(null);
+    video.src = url;
   });
 }
 
-/** 画像でも動画でも受け取れる読み込み口。対応していないものは null。 */
+/** 読み込みの進み具合。すべて終わると 0 / 0 に戻る */
+export interface LoadProgress {
+  done: number;
+  total: number;
+}
+
+let progress: LoadProgress = { done: 0, total: 0 };
+const progressListeners = new Set<() => void>();
+
+function setProgress(done: number, total: number): void {
+  progress = done >= total ? { done: 0, total: 0 } : { done, total };
+  for (const listener of progressListeners) listener();
+}
+
+export function loadProgress(): LoadProgress {
+  return progress;
+}
+
+export function onLoadProgress(listener: () => void): () => void {
+  progressListeners.add(listener);
+  return () => progressListeners.delete(listener);
+}
+
+/** 画像でも動画でも受け取れる読み込み口。読めなかったもの・対応していないものは null。 */
 export async function loadMedia(file: File): Promise<MediaItem | null> {
+  setProgress(progress.done, progress.total + 1);
+  try {
+    return await readMedia(file);
+  } catch {
+    // 1 つの失敗で、一緒に入れたほかの素材まで失わないようにする
+    return null;
+  } finally {
+    setProgress(progress.done + 1, progress.total);
+  }
+}
+
+async function readMedia(file: File): Promise<MediaItem | null> {
   const kind = file.type.startsWith('video/')
     ? 'video'
     : file.type.startsWith('image/') || isHeicFile(file)
@@ -227,7 +323,7 @@ export async function loadMedia(file: File): Promise<MediaItem | null> {
   const url = URL.createObjectURL(file);
   // 撮影日時は元のファイルから読む（HEIC を JPEG に変換すると EXIF が残らないため）
   const [item, taken] = await Promise.all([
-    kind === 'video' ? loadVideo(file, url) : loadPhoto(file, url),
+    kind === 'video' ? withVideoSlot(() => loadVideo(file, url)) : loadPhoto(file, url),
     readCaptureDate(file, kind),
   ]);
   return item ? { ...item, takenAt: taken.time, takenAtSource: taken.source } : null;

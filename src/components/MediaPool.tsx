@@ -1,6 +1,8 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, useSyncExternalStore } from 'react';
 import type { MediaItem } from '../engine/types';
-import { isMediaFile } from '../engine/loadMedia';
+import { onProxyProgress, proxyProgress } from '../engine/proxies';
+import GoogleImport from './GoogleImport';
+import { isMediaFile, loadProgress, onLoadProgress } from '../engine/loadMedia';
 
 interface Props {
   photos: MediaItem[];
@@ -14,7 +16,7 @@ interface Props {
   hasSelection: boolean;
   /** 選択中のカットがいま使っている素材（枠で示す） */
   currentMediaId: string | null;
-  onPhotos: (files: FileList) => void;
+  onPhotos: (files: FileList | File[]) => void;
   onAudio: (file: File) => void;
   onRemovePhoto: (id: string) => void;
   onAssign: (mediaId: string) => void;
@@ -30,6 +32,28 @@ function formatTaken(item: MediaItem): string {
     date.getHours(),
   )}:${pad(date.getMinutes())}`;
   return item.takenAtSource === 'metadata' ? `撮影 ${text}` : `ファイルの日付 ${text}（撮影日時の記録なし）`;
+}
+
+/** 読み込みの進み具合。再生中に一覧ごと作り直さないよう、ここだけを更新する */
+function LoadStatus() {
+  const { done, total } = useSyncExternalStore(onLoadProgress, loadProgress);
+  if (total === 0) return null;
+  return (
+    <p className="status" role="status">
+      素材を読み込んでいます… {done} / {total}
+    </p>
+  );
+}
+
+/** 軽い版（プロキシ）を裏で作っているあいだの知らせ */
+function ProxyStatus() {
+  const { remaining, percent } = useSyncExternalStore(onProxyProgress, proxyProgress);
+  if (remaining === 0) return null;
+  return (
+    <p className="status" role="status">
+      動画を軽くしています… 残り {remaining} 本（{percent}%）。編集はこのまま続けられます。
+    </p>
+  );
 }
 
 export default function MediaPool({
@@ -95,6 +119,8 @@ export default function MediaPool({
         </button>
       </div>
 
+      <GoogleImport onPhotos={onPhotos} onAudio={onAudio} />
+
       <input
         ref={photoInput}
         type="file"
@@ -123,6 +149,9 @@ export default function MediaPool({
         ／ 未使用 {unusedCount} ／ 音源{' '}
         {analyzing ? '解析中…' : (audioName ?? '未選択')}
       </p>
+
+      <LoadStatus />
+      <ProxyStatus />
 
       {photos.length > 0 && (
         <>

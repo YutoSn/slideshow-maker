@@ -1,5 +1,7 @@
 // マニュアル用のスクリーンショットを、実際のアプリを操作しながら撮る。
 // 出力は data URI の JSON。build-manual.mjs がこれをテンプレートに埋め込む。
+// Google 連携のボタンも写すので、開発サーバーは次のように起動しておく（値は何でもよい）:
+//   VITE_GOOGLE_CLIENT_ID=1-a VITE_GOOGLE_API_KEY=a npm run dev
 import { chromium } from 'playwright';
 import { readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
@@ -61,26 +63,41 @@ async function clearNotes() {
 
 const shots = {};
 
-async function shot(name, selector, marks = []) {
+async function shot(name, selector, marks = [], margin = 0) {
+  const target = selector ? page.locator(selector) : page;
+  // 撮るときに画面が動くと番号がずれるので、先に見える位置へ動かしておく
+  if (selector) await target.scrollIntoViewIfNeeded();
   if (marks.length) await annotate(marks);
   await page.waitForTimeout(250);
-  const target = selector ? page.locator(selector) : page;
-  const buffer = await target.screenshot({ type: 'jpeg', quality: 76 });
+  // 番号が端で切れるところは、まわりに余白を付けて撮る
+  const box = margin > 0 ? await target.boundingBox() : null;
+  const buffer = await (box
+    ? page.screenshot({
+        type: 'jpeg',
+        quality: 76,
+        clip: { x: box.x - margin, y: box.y - margin, width: box.width + margin * 2, height: box.height + margin * 2 },
+      })
+    : target.screenshot({ type: 'jpeg', quality: 76 }));
   shots[name] = `data:image/jpeg;base64,${buffer.toString('base64')}`;
   await clearNotes();
   console.log(`${name}: ${(buffer.length / 1024).toFixed(0)} KB`);
 }
 
 // --- 画面全体の見取り図 -------------------------------------------
+await page.setViewportSize({ width: 1440, height: 1260 });
+await page.waitForTimeout(400);
 await page.evaluate(() => window.scrollTo(0, 0));
 await shot('overview', null, [
   { selector: '.app__side .panel:nth-child(1)', label: '1' },
   { selector: '.app__side .panel:nth-child(2)', label: '2' },
   { selector: '.app__side .panel:nth-child(3)', label: '3' },
   { selector: '.panel--stage', label: '4', at: 'top-right' },
-  { selector: '.app__main .panel:nth-child(2)', label: '5', at: 'top-right' },
+  { selector: '.panel:has(.timeline)', label: '5', at: 'top-right' },
   { selector: '.app__manual', label: '6', at: 'top-right', dx: 10 },
 ]);
+
+await page.setViewportSize({ width: 1440, height: 1000 });
+await page.waitForTimeout(400);
 
 // --- 写真プール ---------------------------------------------------
 await shot('pool', '.app__side .panel:nth-child(2)', [
@@ -92,7 +109,7 @@ await shot('pool', '.app__side .panel:nth-child(2)', [
 // --- タイムライン -------------------------------------------------
 await page.click('.segments .segment:nth-child(6)');
 await page.waitForTimeout(300);
-await shot('timeline', '.app__main .panel:nth-child(2)', [
+await shot('timeline', '.panel:has(.timeline)', [
   { selector: '.timeline', label: '2' },
   { selector: '.segments', label: '3' },
   { selector: '.bpm', label: '1' },
@@ -151,7 +168,7 @@ await shot('project', '.app__side .panel:nth-child(1)');
 await shot('export', '.transport', [
   { selector: '.transport__quality', label: '1' },
   { selector: '.transport button.primary', label: '2', at: 'top-right', dx: 8 },
-]);
+], 18);
 
 mkdirSync(dirname(OUT), { recursive: true });
 writeFileSync(OUT, JSON.stringify(shots, null, 0));

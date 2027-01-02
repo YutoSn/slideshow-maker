@@ -1,4 +1,5 @@
 import { FIT_LABELS, TRANSITION_LABELS } from './labels';
+import { NO_EFFECTS } from '../engine/types';
 import type {
   AspectRatio,
   BackgroundKind,
@@ -264,6 +265,16 @@ export default function SettingsPanel({
           ))}
         </select>
       </label>
+
+      {(Object.keys(NO_EFFECTS) as (keyof typeof NO_EFFECTS)[]).some(
+        (key) => settings[key] !== NO_EFFECTS[key],
+      ) && (
+        <div className="row">
+          <button type="button" onClick={() => onChange(NO_EFFECTS)}>
+            演出をすべてなしにする
+          </button>
+        </div>
+      )}
 
       {overrides.any > 0 && (
         <div className="row">

@@ -16,9 +16,12 @@ import {
   loadProject,
   newProjectId,
   saveProject,
+  saveProxy,
   setLastOpenedId,
   type ProjectSummary,
   type StoredProject,
+  type UnreadableMedia,
+  withUnreadable,
 } from './engine/projectStore';
 import type { BeatAnalysis } from './engine/beatDetect';
 import {
@@ -32,15 +35,17 @@ import {
   type QualityPreset,
 } from './engine/exporter';
 import { coverSlack, renderFrame, segmentAt, type PhotoFocus } from './engine/renderer';
-import { isMediaFile, loadMedia, mediaIdFor } from './engine/loadMedia';
+import { isMediaFile, loadMedia, mediaIdFor, restoreVideo, videoMeta } from './engine/loadMedia';
+import { forgetProxiesExcept, holdProxies, planProxies, proxyBlob, setProxy } from './engine/proxies';
 import { emitPlayhead, onPlayhead } from './engine/playhead';
-import { pauseAllVideos, syncVideos } from './engine/videoSync';
+import { pauseAllVideos, segmentsOnScreen, syncVideos } from './engine/videoSync';
 import { applyOverrides, buildSegments, sortByTaken } from './engine/segments';
 import { alignToTwoPoints, rebuildGrid, shiftGrid, type GridAnchor } from './engine/beatGrid';
 import { startMetronome } from './engine/metronome';
 import { onPreviewReady, prefetchAround, previewImage } from './engine/previewImages';
 import { measureDrift, snapToOnset } from './engine/onsets';
 import {
+  isVideo,
   DEFAULT_SETTINGS,
   frameSize,
   normalizeSettings,
@@ -115,6 +120,8 @@ export default function App() {
   const [restored, setRestored] = useState<string | null>(null);
   // 写真の File 本体は保存にしか使わないので、描画用の MediaItem とは別に持つ
   const photoFiles = useRef<Map<string, File>>(new Map());
+  // 開いたときに読み込めなかった素材。画面には出せないが、保存からは消さない
+  const [unreadable, setUnreadable] = useState<UnreadableMedia[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -157,7 +164,7 @@ export default function App() {
     if (audioUrl) URL.revokeObjectURL(audioUrl);
   }, [audioUrl]);
 
-  const addPhotos = useCallback((files: FileList) => {
+  const addPhotos = useCallback((files: FileList | File[]) => {
     const chosen = Array.from(files).filter(isMediaFile);
     if (chosen.length === 0) return;
 
@@ -173,7 +180,7 @@ export default function App() {
       const skipped = results.length - next.length;
       if (skipped > 0) {
         setError(
-          `${skipped} 件は読み込めない形式か、壊れたファイルのため読み飛ばしました`,
+          `${skipped} 件は読み飛ばしました（読み込めない形式か、壊れたファイルか、読み込みに時間がかかりすぎたため）`,
         );
       }
       setPhotos((current) => {
@@ -300,14 +307,22 @@ export default function App() {
     const offReady = onPreviewReady(redraw);
 
     // 動画はシークが終わってから描かないと、前のコマのままになる
-    const pending = renderContext.segments[segmentAt(renderContext.segments, currentTime)];
-    const item = pending ? renderContext.media.get(pending.mediaId) : undefined;
-    if (item?.kind !== 'video') return offReady;
-    const video = item.element as HTMLVideoElement;
-    video.addEventListener('seeked', redraw);
+    // つないだばかりの動画は、最初のコマが出たときにも描き直す
+    const videos = segmentsOnScreen(renderContext.segments, currentTime, transitionSeconds)
+      .map((segment) => renderContext.media.get(segment.mediaId))
+      .filter((item) => item !== undefined)
+      .filter(isVideo)
+      .map((item) => item.element);
+    for (const video of videos) {
+      video.addEventListener('seeked', redraw);
+      video.addEventListener('loadeddata', redraw);
+    }
     return () => {
       offReady();
-      video.removeEventListener('seeked', redraw);
+      for (const video of videos) {
+        video.removeEventListener('seeked', redraw);
+        video.removeEventListener('loadeddata', redraw);
+      }
     };
   }, [renderContext, playing, currentTime, transitionSeconds]);
 
@@ -332,7 +347,8 @@ export default function App() {
    */
   const selectCut = useCallback(
     (segment: Segment) => {
-      const settled = segment.start + transitionSeconds;
+      // 重ねずに切り替わるカットでも、先頭ちょうどは時刻の丸めで前のカットになり得るので、少し中へ入る
+      const settled = segment.start + (segment.transition === 'none' ? 0.03 : transitionSeconds);
       const middle = (segment.start + segment.end) / 2;
       setSelectedId(segment.id);
       seek(Math.min(Math.max(settled, segment.start), Math.max(middle, segment.start)));
@@ -499,20 +515,6 @@ export default function App() {
     [],
   );
 
-  /** 保存済みの File から素材を作り直す。 */
-  const photosFromFiles = useCallback(
-    (files: { id: string; name: string; file: File }[]): Promise<MediaItem[]> =>
-      Promise.all(
-        files.map((entry) =>
-          loadMedia(entry.file).then((item) => {
-            if (item) photoFiles.current.set(item.id, entry.file);
-            return item;
-          }),
-        ),
-      ).then((list) => list.filter((p): p is MediaItem => p !== null)),
-    [],
-  );
-
   const refreshProjects = useCallback(() => {
     if (!isStorageAvailable()) return;
     void listProjects().then(setProjects);
@@ -521,7 +523,25 @@ export default function App() {
 
   const applyProject = useCallback(
     async (project: StoredProject) => {
-      const loaded = await photosFromFiles(project.photos);
+      const items = await Promise.all(
+        project.photos.map(({ file, meta }) =>
+          // 動画の情報が保存してあれば、動画を開かずに済ませる
+          meta ? restoreVideo(file, meta) : loadMedia(file),
+        ),
+      );
+      forgetProxiesExcept(new Set(project.photos.map((entry) => entry.id)));
+      for (const { id, proxy } of project.photos) if (proxy) setProxy(id, proxy);
+      const loaded: MediaItem[] = [];
+      const missing: UnreadableMedia[] = [];
+      items.forEach((item, index) => {
+        const entry = project.photos[index];
+        if (item) {
+          loaded.push(item);
+          photoFiles.current.set(item.id, entry.file);
+        } else {
+          missing.push({ ...entry, index });
+        }
+      });
       const restoredSettings = normalizeSettings(project.settings);
       // 開いた状態を起点にする（前のプロジェクトへは戻さない）
       resetHistory({
@@ -532,6 +552,16 @@ export default function App() {
         focus: project.focus,
       });
       setPhotos(loaded);
+      setUnreadable(missing);
+      setError(
+        missing.length > 0
+          ? `素材 ${missing.length} 点を読み込めませんでした（${missing
+              .slice(0, 3)
+              .map((entry) => entry.name)
+              .join('、')}${missing.length > 3 ? ' ほか' : ''}）。` +
+              '保存した素材は消えていません。プロジェクトを開き直すと、もう一度読み込みます。'
+          : null,
+      );
       setAudioFile(project.audio);
       setAnalysis(project.analysis);
       setSettings(restoredSettings);
@@ -543,7 +573,7 @@ export default function App() {
       setSelectedId(null);
       setCurrentTime(0);
     },
-    [photosFromFiles, resetHistory],
+    [resetHistory],
   );
 
   const persist = useCallback(async () => {
@@ -558,11 +588,16 @@ export default function App() {
         id,
         name: projectName.trim() || '無題のプロジェクト',
         updatedAt: Date.now(),
-        photos: photos.map((p) => ({
-          id: p.id,
-          name: p.name,
-          file: photoFiles.current.get(p.id)!,
-        })),
+        photos: withUnreadable(
+          photos.map((p) => ({
+            id: p.id,
+            name: p.name,
+            file: photoFiles.current.get(p.id)!,
+            meta: videoMeta(p),
+            proxy: proxyBlob(p.id),
+          })),
+          unreadable,
+        ),
         audio: audioFile,
         analysis,
         settings,
@@ -583,7 +618,7 @@ export default function App() {
             : '保存できませんでした',
       );
     }
-  }, [photos, audioFile, analysis, settings, overrides, focus, projectId, projectName, refreshProjects]);
+  }, [photos, unreadable, audioFile, analysis, settings, overrides, focus, projectId, projectName, refreshProjects]);
 
   // 起動時に、前回開いていたプロジェクトを復元する
   useEffect(() => {
@@ -622,6 +657,31 @@ export default function App() {
     );
   }, [projectId, hasContent]);
 
+  // 動画の軽い版を裏で作る。先に映るカットの動画から順に作り、
+  // できたものからプレビューが切り替わる
+  useEffect(() => {
+    const firstUse = new Map<string, number>();
+    segments.forEach((segment, index) => {
+      if (!firstUse.has(segment.mediaId)) firstUse.set(segment.mediaId, index);
+    });
+    const order = (id: string) => firstUse.get(id) ?? segments.length;
+    const jobs = photos
+      .filter(isVideo)
+      .sort((a, b) => order(a.id) - order(b.id))
+      .flatMap(({ id }) => {
+        const file = photoFiles.current.get(id);
+        return file ? [{ id, file }] : [];
+      });
+    planProxies(jobs, (id, blob) => {
+      // 保存できなくても、作り直せるので編集は続けられる
+      if (projectId) void saveProxy(projectId, id, blob).catch(() => undefined);
+    });
+  }, [photos, segments, projectId]);
+
+  // 再生と書き出しを優先し、そのあいだは軽い版を作るのを休む
+  const busy = playing || exportProgress !== null;
+  useEffect(() => holdProxies(busy), [busy]);
+
   // 編集内容が変わったら、少し待ってから自動保存する
   useEffect(() => {
     if (!projectId) return;
@@ -636,6 +696,8 @@ export default function App() {
     const noFocus: Record<string, PhotoFocus> = {};
     resetHistory({ photos: noPhotos, analysis: null, overrides: noOverrides, focus: noFocus });
     setPhotos(noPhotos);
+    setUnreadable([]);
+    forgetProxiesExcept(new Set());
     setAudioFile(null);
     setAnalysis(null);
     setOverrides(noOverrides);
@@ -732,7 +794,7 @@ export default function App() {
       if (container !== 'mp4') {
         setExportNotice(
           'このブラウザでは MP4 を作れないため、WebM で書き出しました。' +
-            'MP4 が必要なときは Chrome か Edge でお試しください。',
+            'MP4 が必要なときは、画質を 1080p 以下にするか、Chrome か Edge でお試しください。',
         );
       }
       setTimeout(() => URL.revokeObjectURL(url), 10000);

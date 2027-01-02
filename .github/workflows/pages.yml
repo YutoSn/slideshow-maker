@@ -30,6 +30,11 @@ jobs:
 
       - name: ビルド（tsc -b も走る）
         run: npm run build
+        # Google 連携の設定（docs/google-setup.md）。未設定なら、ボタンを出さずに公開する
+        env:
+          VITE_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+          VITE_GOOGLE_API_KEY: ${{ vars.GOOGLE_API_KEY }}
+          VITE_GOOGLE_PHOTOS_RELAY: ${{ vars.GOOGLE_PHOTOS_RELAY }}
 
       # enablement: true なので、リポジトリ設定を触らなくても Pages が有効になる
       - uses: actions/configure-pages@v5

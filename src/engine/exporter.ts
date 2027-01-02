@@ -8,6 +8,8 @@ import {
 } from './exportShared';
 import { createMediaClock } from './mediaClock';
 import { renderFrame, type RenderContext } from './renderer';
+import { isVideo } from './types';
+import { waitForFrame } from './videoPool';
 import { pauseAllVideos, syncVideos } from './videoSync';
 import { fixWebmDuration } from './webmDuration';
 
@@ -19,20 +21,24 @@ export {
   type ExportResult,
 } from './exportShared';
 
-export type QualityPreset = 'full' | 'high' | 'standard' | 'light';
+export type QualityPreset = 'ultra' | 'full' | 'standard' | 'medium' | 'light';
 
 /**
  * 画質の段階。大きさは短い辺で決め、向き（横長・縦長）は書き出し時に当てはめる
  * （`frameSize()`）。縦長でも画素数は同じなので、ビットレートも同じでよい。
+ *
+ * スマホの元動画（H.264）は 1080p でおよそ 16Mbps、4K で 45Mbps ある。
+ * これより大きく下げると、細かい模様や動きのある場面が目に見えて崩れる。
  */
 export const QUALITY_PRESETS: Record<
   QualityPreset,
   { label: string; shortSide: number; videoBitsPerSecond: number }
 > = {
-  full: { label: '最高画質（1080p）', shortSide: 1080, videoBitsPerSecond: 8_000_000 },
-  high: { label: '高画質（720p）', shortSide: 720, videoBitsPerSecond: 4_000_000 },
-  standard: { label: '標準（720p）', shortSide: 720, videoBitsPerSecond: 1_500_000 },
-  light: { label: '軽量（540p）', shortSide: 540, videoBitsPerSecond: 600_000 },
+  ultra: { label: '最高画質（4K）', shortSide: 2160, videoBitsPerSecond: 45_000_000 },
+  full: { label: '高画質（1080p）', shortSide: 1080, videoBitsPerSecond: 20_000_000 },
+  standard: { label: '標準（1080p）', shortSide: 1080, videoBitsPerSecond: 12_000_000 },
+  medium: { label: '軽め（720p）', shortSide: 720, videoBitsPerSecond: 5_000_000 },
+  light: { label: '軽量（540p）', shortSide: 540, videoBitsPerSecond: 1_500_000 },
 };
 
 /** 書き出し後のおおよそのファイルサイズ（MB）。 */
@@ -80,8 +86,8 @@ async function exportRealtime(
   if (!ctx) throw new Error('2D コンテキストを取得できませんでした');
 
   const { media, release } = await prepareMedia(render.media, width, height);
-  // プレビュー用の縮めた画像ではなく、書き出し用に用意した画像で描く
-  const job: RenderContext = { ...render, media, imageFor: undefined };
+  // プレビュー用の縮めた画像や軽い動画ではなく、書き出し用の画像と元の動画で描く
+  const job: RenderContext = { ...render, media, imageFor: undefined, original: true };
 
   const audio = new Audio(URL.createObjectURL(audioFile));
   audio.crossOrigin = 'anonymous';
@@ -186,6 +192,8 @@ async function exportRealtime(
 
   await audioContext.resume();
   // 先頭のコマを合わせてから録り始める
+  const first = job.media.get(job.segments[0]?.mediaId);
+  if (first && isVideo(first)) await waitForFrame(first, { original: true });
   syncVideos(job, 0, false, transitionSeconds);
   renderFrame(ctx, 0, job);
   recorder.start(1000);
