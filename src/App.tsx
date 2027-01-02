@@ -164,7 +164,7 @@ export default function App() {
     if (audioUrl) URL.revokeObjectURL(audioUrl);
   }, [audioUrl]);
 
-  const addPhotos = useCallback((files: FileList) => {
+  const addPhotos = useCallback((files: FileList | File[]) => {
     const chosen = Array.from(files).filter(isMediaFile);
     if (chosen.length === 0) return;
 

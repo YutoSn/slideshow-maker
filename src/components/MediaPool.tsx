@@ -1,6 +1,7 @@
 import { useRef, useState, useSyncExternalStore } from 'react';
 import type { MediaItem } from '../engine/types';
 import { onProxyProgress, proxyProgress } from '../engine/proxies';
+import GoogleImport from './GoogleImport';
 import { isMediaFile, loadProgress, onLoadProgress } from '../engine/loadMedia';
 
 interface Props {
@@ -15,7 +16,7 @@ interface Props {
   hasSelection: boolean;
   /** 選択中のカットがいま使っている素材（枠で示す） */
   currentMediaId: string | null;
-  onPhotos: (files: FileList) => void;
+  onPhotos: (files: FileList | File[]) => void;
   onAudio: (file: File) => void;
   onRemovePhoto: (id: string) => void;
   onAssign: (mediaId: string) => void;
@@ -117,6 +118,8 @@ export default function MediaPool({
           音源を選ぶ
         </button>
       </div>
+
+      <GoogleImport onPhotos={onPhotos} onAudio={onAudio} />
 
       <input
         ref={photoInput}

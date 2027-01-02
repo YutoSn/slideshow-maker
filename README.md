@@ -63,10 +63,20 @@ npm run dev     # 開かずにサーバーだけ起動
 
 ### 写真の用意について
 
-現状はローカルファイルを選ぶ方式です。Google ドライブの写真を使う場合は、
-ドライブ側でダウンロードしてから読み込ませてください。
-ブラウザから直接ドライブ API を叩くには別途 OAuth クライアントの設定が必要で、
-現時点では対象外としています（`docs/` の作業手順書を参照）。
+手元のファイルのほか、**Google ドライブ・Google フォトから直接選べます**。
+使うには最初に 1 回だけ設定が必要です（[docs/google-setup.md](docs/google-setup.md)）。未設定ならボタンは出ません。
+
+| | ドライブ | フォト |
+|---|---|---|
+| 写真 | 元のまま | 元の大きさ（位置情報は外れる） |
+| 動画 | 元のまま | Google が圧縮し直したもの |
+| 受け取り方 | ブラウザが直接 | 中継を通す |
+
+- 読めるのは、選択画面で選んだものだけです（`drive.file` / `photospicker.mediaitems.readonly`）。
+  許可はページを閉じるまでメモリに持つだけで、保存しません
+- フォトのファイル置き場は、ログイン情報付きの取り込みをブラウザに許可していない（CORS）ため、
+  `relay/google-photos-relay.js` が代わりに受け取ります。開発サーバーには組み込み済み、公開ページでは
+  Cloudflare Workers に置きます
 
 **HEIC（iPhone の写真）は読み込み時に JPEG へ変換します。** Safari のように
 そのまま表示できるブラウザでは変換せずに使います。変換器（`heic-to`、libheif の WebAssembly 版）は
@@ -183,6 +193,7 @@ node scripts/e2e-project.mjs                # プロジェクトの保存・復�
 node scripts/e2e-layout.mjs                 # 固定レイアウトと横スクロールを確認
 node scripts/e2e-video.mjs                  # 動画の同期・開始位置・トランジションを確認
 node scripts/e2e-export-quality.mjs         # 書き出しの画質・コマの重複・4K と、演出の初期値を確認（ffmpeg を使う）
+node scripts/e2e-google.mjs                 # Google ドライブ・フォトからの取り込みを確認（Google 側は模擬。開発サーバーは自分で起動する）
 node scripts/e2e-proxy.mjs                  # 編集用の軽い動画の作成・保存・使い分けを確認（ffmpeg を使う）
 node scripts/e2e-many-videos.mjs            # 動画が多くても素材が失われず、デコーダを使いすぎないか確認
 node scripts/e2e-legacy-project.mjs         # 古い版で保存したプロジェクトを開けるか確認

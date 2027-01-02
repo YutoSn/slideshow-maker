@@ -1,5 +1,8 @@
 # 作業手順書：Google Drive経由での写真連携
 
+> **この記録は 2026-08 時点のものです。** その後、アプリから Google ドライブ・Google フォトを直接選べるようにしました。
+> 設定は [google-setup.md](google-setup.md) を見てください。
+
 **対象プロジェクト**: slideshow-maker（音楽同期フォトスライドショーWebアプリ）
 **作成日**: 2026-08-18
 **背景**: 当初Google Photos連携を検討したが、Library APIの2025年仕様変更により自動的なライブラリ全体アクセスが不可（Composio経由ではアプリ作成データのみ取得可）。Picker API方式は都度手動選択が必要なため非効率と判断し、Google Drive経由での写真管理に方針変更。
